@@ -315,58 +315,31 @@ async def websocket_voice_stream(websocket: WebSocket):
                 stream_kwargs["images"] = [image_b64]
 
             full_response_parts = []
+            tts_pending = ""
             sequence = 0
 
             for chunk in llm.chat_stream(user_message, **stream_kwargs):
                 full_response_parts.append(chunk)
                 await websocket.send_json({"type": "text_chunk", "chunk": chunk})
 
-            response_text = "".join(full_response_parts)
-            extracted_code = extract_code(response_text)
-
-            if isinstance(extracted_code, list) and extracted_code:
-                stdout, stderr = await run_ai_code_async(extracted_code[0])
-                message_result = stdout.replace("\n", "") if stdout else ""
-                message_result += f" (Error: {stderr.strip()})" if stderr else ""
-                execution_text = f"Ok {message_result}".strip()
-
-                await websocket.send_json({"type": "text_chunk", "chunk": execution_text})
-
-                try:
-                    audio_bytes = await tts.synthesize_bytes_async(execution_text)
-                    await websocket.send_json(
-                        {
-                            "type": "audio_chunk",
-                            "seq": sequence,
-                            "text": execution_text,
-                            "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
-                        }
-                    )
-                    sequence += 1
-                except Exception as e:
-                    print(f"TTS Execution Chunk Error: {e}")
-
-                response_text = execution_text
-
-            # Speak only the final response (mirrors /voice-chat behavior, no hardcoded intent heuristics)
-            tts_pending = response_text
-            ready_segments, tts_pending = _drain_tts_segments(tts_pending)
-            for segment in ready_segments:
-                if not segment:
-                    continue
-                try:
-                    audio_bytes = await tts.synthesize_bytes_async(segment)
-                    await websocket.send_json(
-                        {
-                            "type": "audio_chunk",
-                            "seq": sequence,
-                            "text": segment,
-                            "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
-                        }
-                    )
-                    sequence += 1
-                except Exception as e:
-                    print(f"TTS Stream Final Error: {e}")
+                tts_pending += chunk
+                ready_segments, tts_pending = _drain_tts_segments(tts_pending)
+                for segment in ready_segments:
+                    if not segment:
+                        continue
+                    try:
+                        audio_bytes = await tts.synthesize_bytes_async(segment)
+                        await websocket.send_json(
+                            {
+                                "type": "audio_chunk",
+                                "seq": sequence,
+                                "text": segment,
+                                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                            }
+                        )
+                        sequence += 1
+                    except Exception as e:
+                        print(f"TTS Stream Error: {e}")
 
             if tts_pending.strip():
                 try:
@@ -380,7 +353,39 @@ async def websocket_voice_stream(websocket: WebSocket):
                         }
                     )
                 except Exception as e:
-                    print(f"TTS Stream Final Tail Error: {e}")
+                    print(f"TTS Stream Tail Error: {e}")
+
+            response_text = "".join(full_response_parts)
+            extracted_code = extract_code(response_text)
+
+            if isinstance(extracted_code, list) and extracted_code:
+                stdout, stderr = await run_ai_code_async(extracted_code[0])
+                message_result = stdout.replace("\n", "") if stdout else ""
+                message_result += f" (Error: {stderr.strip()})" if stderr else ""
+                execution_text = f"Ok {message_result}".strip()
+
+                await websocket.send_json({"type": "text_chunk", "chunk": execution_text})
+
+                execution_segments, _ = _drain_tts_segments(execution_text)
+                if not execution_segments:
+                    execution_segments = [execution_text]
+
+                for segment in execution_segments:
+                    try:
+                        audio_bytes = await tts.synthesize_bytes_async(segment)
+                        await websocket.send_json(
+                            {
+                                "type": "audio_chunk",
+                                "seq": sequence,
+                                "text": segment,
+                                "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                            }
+                        )
+                        sequence += 1
+                    except Exception as e:
+                        print(f"TTS Execution Chunk Error: {e}")
+
+                response_text = execution_text
 
             await websocket.send_json(
                 {
