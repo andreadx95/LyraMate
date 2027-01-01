@@ -3,6 +3,7 @@ import Avatar from "./avatar.ts";
 import { WebcamManager } from "./webcam.ts";
 import { ScreenShareManager } from "./screen.ts";
 import { AudioRecorder } from "./audio.ts";
+import { BackendSettingsPanel } from "./backendSettings.ts";
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -775,15 +776,33 @@ async function populateMicSelect() {
   }
 }
 
+const backendSettings = new BackendSettingsPanel(() => API_URL || DEFAULT_API_URL);
+const backendSettingsSection = document.getElementById("backend-settings") as HTMLDetailsElement;
+// Backend settings are loaded only when the section is opened.
+backendSettingsSection.addEventListener("toggle", () => {
+  if (backendSettingsSection.open) backendSettings.load();
+});
+
 async function openSettings() {
   apiUrlInput.value = API_URL || DEFAULT_API_URL;
   await Promise.all([populateWebcamSelect(), populateMicSelect()]);
   settingsOverlay.classList.remove("hidden");
+  if (API_URL && backendSettings.isOpen) backendSettings.load();
 }
 
-function saveSettings() {
+async function saveSettings() {
   const url = apiUrlInput.value.trim().replace(/\/+$/, "");
   if (!url) return;
+  const urlChanged = url !== API_URL;
+
+  // Backend settings go to the backend they were loaded from, before switching URL.
+  if (API_URL && !urlChanged && backendSettings.isOpen) {
+    settingsSaveBtn.setAttribute("disabled", "");
+    const result = await backendSettings.save();
+    settingsSaveBtn.removeAttribute("disabled");
+    if (!result.ok) return; // keep the panel open to show the error
+  }
+
   API_URL = url;
   localStorage.setItem("api_url", API_URL);
   const selectedDevice = webcamSelect.value;
@@ -800,6 +819,12 @@ function saveSettings() {
     localStorage.removeItem("mic_device_id");
   }
   recorder.setDeviceId(selectedMic || undefined);
+
+  if (urlChanged && backendSettings.isOpen) {
+    // New backend: show its settings instead of closing.
+    backendSettings.load();
+    return;
+  }
   settingsOverlay.classList.add("hidden");
 }
 

@@ -32,5 +32,12 @@ class LLMProvider:
     def is_available(self) -> bool:
         raise NotImplementedError
 
+    def list_models(self) -> List[str]:
+        """Models offered by the server (empty if the server cannot list them)."""
+        return []
+
+    def close(self) -> None:
+        pass
+
     def describe(self) -> Dict[str, str]:
         return {"provider": self.name, "model": self.model, "base_url": self.base_url}

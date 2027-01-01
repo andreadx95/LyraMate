@@ -1,7 +1,6 @@
 import base64
 import json
-import os
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List
 
 import httpx
 
@@ -13,17 +12,6 @@ DEFAULT_MODEL = "gemma3:12b"
 # Short connect timeout, long read timeout: local models can take
 # tens of seconds before the first token (model load, long prompt).
 _TIMEOUT = httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=5.0)
-
-
-def _default_base_url() -> str:
-    base_url = os.getenv("LLM_BASE_URL")
-    if base_url:
-        return base_url
-    # Fallback for old .env files that only set OLLAMA_HOST.
-    ollama_host = os.getenv("OLLAMA_HOST")
-    if ollama_host:
-        return ollama_host.rstrip("/") + "/v1"
-    return DEFAULT_BASE_URL
 
 
 def _guess_mime(image_b64: str) -> str:
@@ -52,13 +40,13 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def __init__(
         self,
-        base_url: Optional[str] = None,
-        model: Optional[str] = None,
-        api_key: Optional[str] = None,
+        base_url: str = DEFAULT_BASE_URL,
+        model: str = DEFAULT_MODEL,
+        api_key: str = "",
     ):
-        self.base_url = (base_url or _default_base_url()).rstrip("/")
-        self.model = model or os.getenv("LLM_MODEL") or os.getenv("OLLAMA_MODEL") or DEFAULT_MODEL
-        self.api_key = api_key if api_key is not None else os.getenv("LLM_API_KEY", "")
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -160,3 +148,15 @@ class OpenAICompatibleProvider(LLMProvider):
             return response.status_code < 400
         except httpx.HTTPError:
             return False
+
+    def list_models(self) -> List[str]:
+        try:
+            response = self._client.get("/models", timeout=5.0)
+        except httpx.HTTPError as exc:
+            raise self._wrap_network_error(exc) from exc
+        self._raise_for_status(response)
+        data = response.json().get("data") or []
+        return sorted(m["id"] for m in data if isinstance(m, dict) and m.get("id"))
+
+    def close(self) -> None:
+        self._client.close()

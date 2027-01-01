@@ -86,6 +86,10 @@ cd backend
 cp .env.example .env
 ```
 
+`.env` holds the server options (`API_HOST`, `API_PORT`, `CORS_ORIGINS`) and the **initial** values of the other settings. On the first run the backend copies them into `backend/settings.json`; from then on LLM, Whisper and Piper settings are changed from the app (**Settings → Backend**) and applied without restarting. You can also edit `settings.json` by hand while the backend is stopped.
+
+> Keep `API_HOST=127.0.0.1`. The backend only accepts browser requests from the LyraMate app and only lets this computer change its settings, but anyone who can reach it can still ask it to run code.
+
 
 ### 3. Create and activate a Python virtual environment
 
@@ -117,7 +121,7 @@ LyraMate talks to any server exposing the OpenAI Chat Completions API. With Olla
 ollama pull gemma3:12b
 ```
 
-Then set the server and model in `backend/.env`:
+Then choose the server and model in **Settings → Backend** (the model list is read from the server), or set the initial values in `backend/.env`:
 
 ```env
 LLM_PROVIDER=openai
@@ -133,7 +137,7 @@ Other `LLM_BASE_URL` examples:
 - LM Studio: `http://localhost:1234/v1`
 - OpenRouter: `https://openrouter.ai/api/v1` (needs `LLM_API_KEY`; your data leaves your PC)
 
-> For vision features, use a multimodal model. Old `.env` files with `OLLAMA_MODEL` / `OLLAMA_HOST` still work as a fallback.
+> For vision features, use a multimodal model. Old `.env` files with `OLLAMA_MODEL` / `OLLAMA_HOST` are still read when `settings.json` is created.
 
 ### 5. Download Piper TTS models
 

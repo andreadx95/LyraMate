@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 _tts_pool = ThreadPoolExecutor(max_workers=1)
 
 class TextToSpeech:
-    def __init__(self, voice=os.getenv("PIPER_MODEL", "")):
+    def __init__(self, voice="en_US-amy-medium"):
         """
         Piper TTS
         """

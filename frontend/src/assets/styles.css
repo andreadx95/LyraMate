@@ -371,6 +371,55 @@ body:hover {
   background: var(--secondary-color);
 }
 
+#settings-modal {
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+#settings-modal button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+#settings-modal button.secondary-btn {
+  background: transparent;
+  color: var(--text-color);
+  border: 1px solid #ececec;
+  margin-bottom: 12px;
+}
+
+#backend-settings {
+  margin-bottom: 12px;
+}
+
+#backend-settings summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+#backend-settings h4 {
+  font-size: 12px;
+  margin: 8px 0 6px;
+  opacity: 0.8;
+}
+
+#llm-preset {
+  margin-bottom: 6px !important;
+}
+
+.settings-note {
+  font-size: 11px;
+  margin-bottom: 8px;
+  opacity: 0.85;
+  word-break: break-word;
+}
+
+.settings-note.settings-error {
+  color: #d9534f;
+  opacity: 1;
+}
+
 .tilt-in-fwd-tr {
   -webkit-animation: tilt-in-fwd-tr 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)
     both;

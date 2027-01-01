@@ -10,3 +10,5 @@ models/piper/*
 !models/piper/.gitkeep
 
 .env
+settings.json
+settings.json.tmp

@@ -1,4 +1,3 @@
-import os
 import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -7,43 +6,53 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from llm.providers import LLMError, LLMProvider, create_provider
 
+_PROMPT_PATH = Path(__file__).parent / "system_prompt.txt"
+
 _llm_pool = ThreadPoolExecutor(max_workers=1)
 
 GENERIC_ERROR = "Sorry, I had a problem. Can you repeat?"
 
 
 class LLM:
-    def __init__(self, provider: Optional[LLMProvider] = None):
-        self.provider = provider or create_provider()
-        self.model = self.provider.model
+    def __init__(self, llm_settings):
         self.conversation_history: List[Dict[str, Any]] = []
-        # Lock: history is touched from the worker thread and from reset requests.
+        # Lock: history and provider are touched from worker threads and from API requests.
         self._lock = threading.Lock()
+        self.provider: LLMProvider = None  # set by configure()
+        self.configure(llm_settings)
 
-        self.available = self.provider.is_available()
-        if not self.available:
-            print(f"⚠️ LLM server not reachable at {self.provider.base_url} (will retry on each request)")
-
-        prompt_path = Path(__file__).parent / "system_prompt.txt"
-        self.system_prompt = prompt_path.read_text(encoding="utf-8").format(
-            language=os.getenv("LLM_LANGUAGE", "English"),
-            assistant_name=os.getenv("LLM_ASSISTANT_NAME", "OpenMate"),
-            user_name=os.getenv("LLM_USER_NAME", "User"),
-            os_context=os.getenv("LLM_OS_CONTEXT", "Unknown OS"),
+    def configure(self, llm_settings) -> None:
+        """Apply new LLM settings (server, model, persona). The conversation is kept."""
+        provider = create_provider(llm_settings)
+        system_prompt = _PROMPT_PATH.read_text(encoding="utf-8").format(
+            language=llm_settings.language,
+            assistant_name=llm_settings.assistant_name,
+            user_name=llm_settings.user_name,
+            os_context=llm_settings.os_context,
         )
+        # The old provider is not closed here: a request may still be streaming from it.
+        with self._lock:
+            self.provider = provider
+            self.model = provider.model
+            self.system_prompt = system_prompt
+
+        self.available = provider.is_available()
+        if not self.available:
+            print(f"⚠️ LLM server not reachable at {provider.base_url} (will retry on each request)")
 
     def describe(self) -> Dict[str, str]:
         return self.provider.describe()
 
     # ---------- history ----------
 
-    def _begin_turn(self, user_message: str, images: Optional[List[str]]) -> List[Dict[str, Any]]:
+    def _begin_turn(self, user_message: str, images: Optional[List[str]]):
         user_entry: Dict[str, Any] = {"role": "user", "content": user_message}
         if images:
             user_entry["images"] = images
         with self._lock:
             self.conversation_history.append(user_entry)
-            return [{"role": "system", "content": self.system_prompt}] + list(self.conversation_history)
+            messages = [{"role": "system", "content": self.system_prompt}] + list(self.conversation_history)
+            return self.provider, messages
 
     def _end_turn(self, assistant_text: str) -> None:
         with self._lock:
@@ -63,9 +72,9 @@ class LLM:
 
     def chat(self, user_message: str, images: Optional[List[str]] = None) -> Dict[str, Any]:
         """Send a message and return {'response': text}."""
-        messages = self._begin_turn(user_message, images)
+        provider, messages = self._begin_turn(user_message, images)
         try:
-            text = self.provider.complete(messages)
+            text = provider.complete(messages)
         except LLMError as e:
             print(f"❌ LLM Error: {e}")
             self._abort_turn()
@@ -81,10 +90,10 @@ class LLM:
 
     def chat_stream(self, user_message: str, images: Optional[List[str]] = None) -> Iterator[str]:
         """Stream model output chunk by chunk while keeping the history."""
-        messages = self._begin_turn(user_message, images)
+        provider, messages = self._begin_turn(user_message, images)
         chunks: List[str] = []
         try:
-            for content in self.provider.stream(messages):
+            for content in provider.stream(messages):
                 chunks.append(content)
                 yield content
         except Exception as e:
@@ -132,8 +141,9 @@ class LLM:
 if __name__ == "__main__":
     from dotenv import load_dotenv
     load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    from config.settings import SettingsStore
 
-    llm = LLM()
+    llm = LLM(SettingsStore().current.llm)
     print(f"=== Test {llm.describe()} ===\n")
     print("AI: ", end="", flush=True)
     for part in llm.chat_stream("What's your name?"):
