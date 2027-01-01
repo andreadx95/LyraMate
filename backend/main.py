@@ -5,7 +5,6 @@ OpenMateDesk
 import os
 import sys
 from pathlib import Path
-import requests
 from time import time
 from dotenv import load_dotenv
 
@@ -20,7 +19,7 @@ def check_requirements():
     
     try:
         import faster_whisper
-        import ollama
+        import httpx
         import fastapi
         import uvicorn
         print("✅ Dependencies Python OK")
@@ -29,25 +28,27 @@ def check_requirements():
         print("Exec: pip install -r requirements.txt")
         return False
     
-    # Check Ollama
-    if not check_ollama():
-        return False
+    # Check LLM server (warning only: the backend can start before the server)
+    check_llm_server()
 
-    
-        # Check .env
+    # Check .env
     if not ENV_FILE.exists():
         print("⚠️ .env file not found")
     
     return True
 
-def check_ollama():
+def check_llm_server():
+    sys.path.insert(0, str(BASE_DIR))
+    from llm.providers import create_provider
     try:
-        r = requests.get(os.getenv("OLLAMA_HOST", "http://localhost:11434") + "/api/tags", timeout=2)
-        if r.status_code == 200:
-            print("✅ Ollama running")
-            return True
-    except requests.exceptions.RequestException:
-        print("❌ Ollama not running")
+        provider = create_provider()
+    except ValueError as e:
+        print(f"❌ {e}")
+        return False
+    if provider.is_available():
+        print(f"✅ LLM server reachable ({provider.name}: {provider.base_url}, model {provider.model})")
+        return True
+    print(f"⚠️ LLM server not reachable at {provider.base_url}. Start it before chatting.")
     return False
 
 

@@ -23,7 +23,8 @@ Everything runs locally — no cloud APIs, no data leaves your machine.
 - **Screen Share** — You can share your screen and let the LLM analyze it. (Works only with multimodal models Gemma 3, Qwen 2.5 VL, etc.)  
 - **Desktop automation** — the LLM generates Python code to open browsers, create files, read clipboard, and more... 
 - **3D animated avatar** — VRM model with idle, listening, speaking, thinking, and grabbing animation states, smooth transitions
-- **Fully offline** — LLM (Ollama), STT (faster-whisper), TTS (Piper) all run locally  
+- **Fully offline** — LLM (Ollama, llama.cpp, LM Studio...), STT (faster-whisper), TTS (Piper) all run locally  
+- **Any OpenAI-compatible LLM server** — choose the server and model in `.env`
 - **Multi-language** — configurable language for both STT and TTS
 
 <p align="center">
@@ -53,7 +54,7 @@ Recommendations:
 | Frontend | TypeScript, [Three.js](https://threejs.org/), [@pixiv/three-vrm](https://github.com/pixiv/three-vrm) |
 | Build tool | [Vite](https://vitejs.dev/) |
 | Backend | Python, [FastAPI](https://fastapi.tiangolo.com/), Uvicorn |
-| LLM | [Ollama](https://ollama.com/) (local inference) |
+| LLM | Any OpenAI-compatible server: [Ollama](https://ollama.com/), llama.cpp, LM Studio, OpenRouter... |
 | Speech-to-Text | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (with CUDA support) |
 | Text-to-Speech | [Piper TTS](https://github.com/rhasspy/piper) (local, offline) |
 
@@ -65,7 +66,7 @@ Recommendations:
 - **Python** 3.10+
 - **Node.js** 18+
 - **Rust** (for Tauri build) — [rustup.rs](https://rustup.rs/)
-- **Ollama** — [ollama.com/download](https://ollama.com/download)
+- **An LLM server with an OpenAI-compatible API** — e.g. [Ollama](https://ollama.com/download) (default), llama.cpp server or LM Studio
 
 ## Installation
 
@@ -108,13 +109,31 @@ pip install -r requirements.txt
 
 > If activation is blocked on PowerShell, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` and retry.
 
-### 4. Download the Ollama model
+### 4. Set up the LLM server
+
+LyraMate talks to any server exposing the OpenAI Chat Completions API. With Ollama (default):
 
 ```bash
 ollama pull gemma3:12b
 ```
 
-> Other models work too — set `OLLAMA_MODEL` in `.env`. For vision features, use a multimodal model.
+Then set the server and model in `backend/.env`:
+
+```env
+LLM_PROVIDER=openai
+LLM_MODEL=gemma3:12b
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_API_KEY=
+```
+
+Other `LLM_BASE_URL` examples:
+
+- Ollama: `http://localhost:11434/v1`
+- llama.cpp server: `http://localhost:8080/v1`
+- LM Studio: `http://localhost:1234/v1`
+- OpenRouter: `https://openrouter.ai/api/v1` (needs `LLM_API_KEY`; your data leaves your PC)
+
+> For vision features, use a multimodal model. Old `.env` files with `OLLAMA_MODEL` / `OLLAMA_HOST` still work as a fallback.
 
 ### 5. Download Piper TTS models
 
@@ -253,8 +272,8 @@ Tested on:
 
 | Problem | Solution |
 |---------|----------|
-| `❌ Ollama not installed!` | Install Ollama from [ollama.com/download](https://ollama.com/download) |
-| `⚠️ Ollama model not found` | Run `ollama pull gemma3:12b` |
+| `⚠️ LLM server not reachable` | Start your LLM server (e.g. Ollama) and check `LLM_BASE_URL` in `.env` |
+| "The model ... was not found on the server" | Check `LLM_MODEL`; with Ollama run `ollama pull gemma3:12b` |
 | `⚠️ .env file not found` | Copy `.env.example` to `.env` |
 | Port already in use | Change `API_PORT` in `.env` |
 | CUDA out of memory | Use a smaller Whisper model (`tiny` or `base`) or a smaller LLM |

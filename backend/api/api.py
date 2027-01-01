@@ -1,5 +1,3 @@
-from ctypes import Array
-from pydoc import text
 from fastapi import FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -68,10 +66,12 @@ async def startup_event():
     # LLM
     try:
         print("🧠 Loading LLM...")
-        llm = LLM(model=os.getenv("OLLAMA_MODEL", "llama3.2:3b"))
+        llm = LLM()
+        info = llm.describe()
+        print(f"   Provider: {info['provider']} | Model: {info['model']} | URL: {info['base_url']}")
     except Exception as e:
         print(f"❌ LLM unavailable: {e}")
-        print("   Make sure Ollama is running (ollama serve).")
+        print("   Check LLM_PROVIDER / LLM_BASE_URL / LLM_MODEL in .env.")
         llm = None
     
     # TTS
@@ -137,7 +137,8 @@ async def root():
             "stt": stt is not None,
             "llm": llm is not None,
             "tts": tts is not None
-        }
+        },
+        "llm": llm.describe() if llm is not None else None,
     }
 
 @app.post("/voice-transcribe")
@@ -181,7 +182,7 @@ async def voice_chat(
     Output: text response + audio
     """
     if llm is None:
-        return {"error": "LLM unavailable. Make sure Ollama is running.", "transcription": None, "response": None, "audio_file": None}
+        return {"error": "LLM unavailable. Check the LLM server configuration.", "transcription": None, "response": None, "audio_file": None}
 
     # If image provided, encode to base64
     image_b64 = None
@@ -259,7 +260,7 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     
     if llm is None:
-        await websocket.send_json({"error": "LLM unavailable. Make sure Ollama is running."})
+        await websocket.send_json({"error": "LLM unavailable. Check the LLM server configuration."})
         await websocket.close()
         return
     
@@ -275,7 +276,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 })
             else:
                 # Process message
-                llm_response = llm.chat(data)
+                llm_response = await llm.chat_async(data)
                 
                 await websocket.send_json({
                     "response": llm_response["response"]
@@ -290,7 +291,7 @@ async def websocket_voice_stream(websocket: WebSocket):
     await websocket.accept()
 
     if llm is None:
-        await websocket.send_json({"type": "error", "error": "LLM unavailable. Make sure Ollama is running."})
+        await websocket.send_json({"type": "error", "error": "LLM unavailable. Check the LLM server configuration."})
         await websocket.close()
         return
 
@@ -318,7 +319,7 @@ async def websocket_voice_stream(websocket: WebSocket):
             tts_pending = ""
             sequence = 0
 
-            for chunk in llm.chat_stream(user_message, **stream_kwargs):
+            async for chunk in llm.chat_stream_async(user_message, **stream_kwargs):
                 full_response_parts.append(chunk)
                 await websocket.send_json({"type": "text_chunk", "chunk": chunk})
 
