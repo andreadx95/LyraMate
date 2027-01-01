@@ -12,9 +12,9 @@ A fully local, privacy-first AI desktop companion with a 3D VRM avatar, voice in
 
 ## Overview
 
-LyraMate is a desktop AI assistant that lives as a small, always-on-top animated avatar on your screen. You talk to it via voice (or text...in future), it thinks using a local LLM, and responds with synthesized speech and lip-synced avatar animations. It can also see images (via webcam or drag-and-drop) and execute Python code to automate tasks on your desktop.
+LyraMate is a desktop AI assistant that lives as a small, always-on-top animated avatar on your screen. You talk to it via voice (or text...in future), it thinks using a local LLM (any OpenAI-compatible server: Ollama, llama.cpp, LM Studio...), and responds with synthesized speech and lip-synced avatar animations. It can also see images (via webcam or drag-and-drop) and execute Python code to automate tasks on your desktop.
 
-Everything runs locally — no cloud APIs, no data leaves your machine.
+Everything runs locally — no cloud APIs, no data leaves your machine (unless you choose a cloud LLM provider yourself).
 
 ## Features
 
@@ -24,7 +24,8 @@ Everything runs locally — no cloud APIs, no data leaves your machine.
 - **Desktop automation** — the LLM generates Python code to open browsers, create files, read clipboard, and more... 
 - **3D animated avatar** — VRM model with idle, listening, speaking, thinking, and grabbing animation states, smooth transitions
 - **Fully offline** — LLM (Ollama, llama.cpp, LM Studio...), STT (faster-whisper), TTS (Piper) all run locally  
-- **Any OpenAI-compatible LLM server** — choose the server and model in `.env`
+- **Any OpenAI-compatible LLM server** — Ollama, llama.cpp, LM Studio, vLLM or a cloud API; switch server and model from the settings window, no restart needed
+- **Settings window** — app, language model, assistant and speech settings in one place, applied live
 - **Multi-language** — configurable language for both STT and TTS
 
 <p align="center">
@@ -86,7 +87,7 @@ cd backend
 cp .env.example .env
 ```
 
-`.env` holds the server options (`API_HOST`, `API_PORT`, `CORS_ORIGINS`) and the **initial** values of the other settings. On the first run the backend copies them into `backend/settings.json`; from then on LLM, Whisper and Piper settings are changed from the app (**Settings → Backend**) and applied without restarting. You can also edit `settings.json` by hand while the backend is stopped.
+`.env` holds the server options (`API_HOST`, `API_PORT`, `CORS_ORIGINS`) and the **initial** values of the other settings. On the first run the backend copies them into `backend/settings.json`; from then on LLM, Whisper and Piper settings are changed from the app (**⚙ Settings** window) and applied without restarting. You can also edit `settings.json` by hand while the backend is stopped.
 
 > Keep `API_HOST=127.0.0.1`. The backend only accepts browser requests from the LyraMate app and only lets this computer change its settings, but anyone who can reach it can still ask it to run code.
 
@@ -115,29 +116,28 @@ pip install -r requirements.txt
 
 ### 4. Set up the LLM server
 
-LyraMate talks to any server exposing the OpenAI Chat Completions API. With Ollama (default):
+LyraMate works with **any server that exposes the OpenAI Chat Completions API** (`/v1/chat/completions`). Pick one:
 
-```bash
-ollama pull gemma3:12b
-```
+| Server | Start it | Server URL |
+|--------|----------|------------|
+| [Ollama](https://ollama.com/download) | `ollama pull gemma3:12b` (the Ollama app serves it) | `http://localhost:11434/v1` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | `llama-server -m model.gguf --port 8080 --jinja` | `http://localhost:8080/v1` |
+| [LM Studio](https://lmstudio.ai/) | load a model and start the local server | `http://localhost:1234/v1` |
+| vLLM, LocalAI, ... | any OpenAI-compatible endpoint | its `/v1` URL |
+| [OpenRouter](https://openrouter.ai/) or other cloud APIs | needs an API key; **your data leaves your PC** | `https://openrouter.ai/api/v1` |
 
-Then choose the server and model in **Settings → Backend** (the model list is read from the server), or set the initial values in `backend/.env`:
+Then open **⚙ Settings → Language model**: choose the server from the list (or type its URL), press **Test connection** and pick the model from the list read from the server. Changes apply immediately.
+
+You can also set the initial values in `backend/.env`, used only when `settings.json` is created:
 
 ```env
 LLM_PROVIDER=openai
-LLM_MODEL=gemma3:12b
 LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=gemma3:12b
 LLM_API_KEY=
 ```
 
-Other `LLM_BASE_URL` examples:
-
-- Ollama: `http://localhost:11434/v1`
-- llama.cpp server: `http://localhost:8080/v1`
-- LM Studio: `http://localhost:1234/v1`
-- OpenRouter: `https://openrouter.ai/api/v1` (needs `LLM_API_KEY`; your data leaves your PC)
-
-> For vision features, use a multimodal model. Old `.env` files with `OLLAMA_MODEL` / `OLLAMA_HOST` are still read when `settings.json` is created.
+> For vision features (images, webcam, screen share), use a multimodal model such as Gemma 3 or Qwen VL. Old `.env` files with `OLLAMA_MODEL` / `OLLAMA_HOST` are still read when `settings.json` is created.
 
 ### 5. Download Piper TTS models
 
@@ -216,7 +216,7 @@ Then merge into `main` and tag it `v0.2.0`.
 
 ## LyraMate Usage
 
-When you first load the LyraMate frontend, it will prompt you to provide the Backend Endpoint.
+When you first start the LyraMate frontend, the settings window opens so you can enter the backend URL (default `http://localhost:8000`). Open it again at any time with the ⚙ button.
 
 It will also request access to your microphone and webcam (webcam is only used with multimodal models).
 
@@ -247,32 +247,13 @@ npm run tauri dev
 
 ### Change assistant and user names
 
-Edit `backend/.env` and update:
-
-- `LLM_ASSISTANT_NAME` (assistant name spoken/persona label)
-- `LLM_USER_NAME` (your name used in prompt context)
-
-Then restart the backend:
-
-```bash
-cd backend
-.\.venv\Scripts\Activate.ps1
-python main.py
-```
-
-Linux/macOS:
-
-```bash
-cd backend
-source .venv/bin/activate
-python main.py
-```
+Open **⚙ Settings → Assistant** and set **Your name**, **Assistant name** and **Reply language**, then press **Save**. The backend applies them immediately, no restart needed.
 
 ### Change the system prompt (Can break everything)
 
 Edit `backend/llm/system_prompt.txt` to customize personality, response style, and behavior.
 
-The placeholders `{assistant_name}`, `{user_name}`, `{language}`, and `{os_context}` are filled from `.env` values at startup.
+The placeholders `{assistant_name}`, `{user_name}`, `{language}`, and `{os_context}` are filled from the settings (**⚙ Settings → Assistant**).
 
 After editing the prompt, restart the backend so changes are applied.
 
@@ -281,7 +262,10 @@ After editing the prompt, restart the backend so changes are applied.
 - [ ] Plugin system for extensible skills
 - [ ] More animation states and expressions
 - [ ] Conversation memory / RAG
-- [ ] UI settings panel improvements
+- [x] Settings window
+- [x] Any OpenAI-compatible LLM server
+- [ ] Tools: web search and safer code execution
+- [ ] More natural voices
 - [ ] Linux and macOS testing
 
 ## Test Setup
@@ -295,8 +279,8 @@ Tested on:
 
 | Problem | Solution |
 |---------|----------|
-| `⚠️ LLM server not reachable` | Start your LLM server (e.g. Ollama) and check `LLM_BASE_URL` in `.env` |
-| "The model ... was not found on the server" | Check `LLM_MODEL`; with Ollama run `ollama pull gemma3:12b` |
+| `⚠️ LLM server not reachable` | Start your LLM server (Ollama, llama.cpp, LM Studio...) and check the server URL in **⚙ Settings → Language model** |
+| "The model ... was not found on the server" | Pick a model from the list in **⚙ Settings → Language model**; with Ollama, download it first (`ollama pull gemma3:12b`) |
 | `⚠️ .env file not found` | Copy `.env.example` to `.env` |
 | Port already in use | Change `API_PORT` in `.env` |
 | CUDA out of memory | Use a smaller Whisper model (`tiny` or `base`) or a smaller LLM |
