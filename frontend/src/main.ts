@@ -5,6 +5,7 @@ import { ScreenShareManager } from "./screen.ts";
 import { AudioRecorder } from "./audio.ts";
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getVersion } from "@tauri-apps/api/app";
 
 // ========== CONFIG ==========
 const DEFAULT_API_URL: string = "http://localhost:8000";
@@ -775,8 +776,19 @@ async function populateMicSelect() {
   }
 }
 
+async function showAppVersion() {
+  const label = document.getElementById("app-version");
+  if (!label || label.textContent) return;
+  try {
+    label.textContent = `LyraMate v${await getVersion()}`;
+  } catch {
+    // Not running inside Tauri (plain browser): no version to show.
+  }
+}
+
 async function openSettings() {
   apiUrlInput.value = API_URL || DEFAULT_API_URL;
+  showAppVersion();
   await Promise.all([populateWebcamSelect(), populateMicSelect()]);
   settingsOverlay.classList.remove("hidden");
 }

@@ -23,6 +23,7 @@ from speech.stt import SpeechToText
 from llm.llm import LLM
 from speech.tts import TextToSpeech
 from utils.executor import run_ai_code, run_ai_code_async, extract_code
+from version import __version__
 
 # Base directory (backend/)
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -34,7 +35,7 @@ load_dotenv(dotenv_path=ENV_FILE)
 TEMP_AUDIO_DIR = BASE_DIR / "temp_audio"
 
 # Initialize FastAPI
-app = FastAPI(title="LyraMate API", version="1.0.0")
+app = FastAPI(title="LyraMate API", version=__version__)
 
 # CORS for frontend
 app.add_middleware(
@@ -133,6 +134,7 @@ async def root():
     return {
         "status": "online",
         "message": "LyraMate API is running",
+        "version": __version__,
         "components": {
             "stt": stt is not None,
             "llm": llm is not None,

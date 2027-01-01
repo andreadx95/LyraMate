@@ -323,6 +323,13 @@ body:hover {
   font-size: 12px;
 }
 
+#settings-modal .app-version {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 10px;
+  opacity: 0.6;
+}
+
 #settings-modal h3 {
   margin-bottom: 12px;
   font-size: 14px;

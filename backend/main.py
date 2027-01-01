@@ -8,6 +8,7 @@ from pathlib import Path
 import requests
 from time import time
 from dotenv import load_dotenv
+from version import __version__
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
@@ -56,7 +57,7 @@ def main():
     print("""
     LyraMate - Server
     """)
-    print("Version: 0.1.0")
+    print(f"Version: {__version__}")
     
     if not check_requirements():
         sys.exit(1)
