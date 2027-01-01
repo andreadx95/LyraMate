@@ -2,6 +2,228 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import {
+    createVRMAnimationClip,
+    VRMAnimationLoaderPlugin,
+    VRMLookAtQuaternionProxy,
+} from "@pixiv/three-vrm-animation";
+
+type WeightedAnimationEntry = {
+    key: string;
+    url: string;
+    weight: number;
+    clip?: THREE.AnimationClip;
+    action?: THREE.AnimationAction;
+};
+
+class WeightedAnimationPoolController {
+    private mixer: THREE.AnimationMixer;
+    private vrm: any;
+    private pools = new Map<string, WeightedAnimationEntry[]>();
+    private activeState: string | null = null;
+    private activeEntry: WeightedAnimationEntry | null = null;
+    private lastRollAt = 0;
+    private readonly minRollMs = 1500;
+
+    constructor(mixer: THREE.AnimationMixer, vrm: any) {
+        this.mixer = mixer;
+        this.vrm = vrm;
+    }
+
+    hasState(stateName: string): boolean {
+        return this.pools.has(stateName);
+    }
+
+    registerState(stateName: string, entries: Array<{ key: string; url: string; weight: number }>) {
+        this.pools.set(
+            stateName,
+            entries.map((entry) => ({ ...entry, clip: undefined, action: undefined })),
+        );
+    }
+
+    async loadState(stateName: string, loader: GLTFLoader) {
+        const pool = this.pools.get(stateName);
+        if (!pool) return;
+
+        for (const entry of pool) {
+            try {
+                const gltf = await loader.loadAsync(entry.url);
+                const vrmAnimation = gltf.userData.vrmAnimations?.[0];
+                if (!vrmAnimation) {
+                    console.warn(`VRMA mancante in ${entry.url}`);
+                    continue;
+                }
+
+                const rawClip = createVRMAnimationClip(vrmAnimation, this.vrm);
+                const clip = this.makeLoopClip(rawClip);
+                if (!clip || clip.tracks.length === 0) {
+                    console.warn(`VRMA ${entry.url} has no playable tracks.`);
+                    continue;
+                }
+
+                const action = this.mixer.clipAction(clip);
+                action.enabled = true;
+                action.loop = THREE.LoopRepeat;
+                action.clampWhenFinished = false;
+                action.zeroSlopeAtStart = true;
+                action.zeroSlopeAtEnd = true;
+                action.setEffectiveWeight(0);
+                action.paused = false;
+
+                entry.clip = clip;
+                entry.action = action;
+            } catch (error) {
+                console.warn(`Impossibile caricare ${stateName}/${entry.key}:`, error);
+            }
+        }
+    }
+
+    private sanitizeClipForInPlaceMotion(clip: THREE.AnimationClip): THREE.AnimationClip {
+        if (!this.vrm?.humanoid) {
+            return clip;
+        }
+
+        const hipsNode = this.vrm.humanoid.getNormalizedBoneNode("hips");
+        const blockedTrackNames = new Set<string>([
+            "hips.position",
+            "hipsParent.position",
+            "Armature.position",
+            "Root.position",
+        ]);
+
+        if (hipsNode?.name) {
+            blockedTrackNames.add(`${hipsNode.name}.position`);
+        }
+
+        const filteredTracks = clip.tracks.filter((track) => {
+            if (blockedTrackNames.has(track.name)) {
+                return false;
+            }
+
+            if (track.name.toLowerCase().endsWith(".position")) {
+                const lower = track.name.toLowerCase();
+                if (
+                    lower.includes("hip") ||
+                    lower.includes("root") ||
+                    lower.includes("armature") ||
+                    lower.includes("hipsparent")
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+
+        if (filteredTracks.length === clip.tracks.length) {
+            return clip;
+        }
+
+        if (filteredTracks.length === 0) {
+            return clip;
+        }
+
+        return new THREE.AnimationClip(`${clip.name}_inPlace`, clip.duration, filteredTracks);
+    }
+
+    private makeLoopClip(clip: THREE.AnimationClip): THREE.AnimationClip {
+        const inPlaceClip = this.sanitizeClipForInPlaceMotion(clip);
+        const loops = inPlaceClip.tracks.map((track) => {
+            const cloned = track.clone();
+            const valueSize = typeof cloned.getValueSize === "function" ? cloned.getValueSize() : 0;
+
+            if (!valueSize || !cloned.values || cloned.values.length < valueSize * 2) {
+                return cloned;
+            }
+
+            const values = cloned.values;
+            const lastOffset = values.length - valueSize;
+            for (let i = 0; i < valueSize; i += 1) {
+                values[lastOffset + i] = values[i];
+            }
+
+            return cloned;
+        });
+
+        return new THREE.AnimationClip(`${inPlaceClip.name}_loop`, inPlaceClip.duration, loops);
+    }
+
+    private chooseWeightedEntry(stateName: string, excludeKey?: string): WeightedAnimationEntry | null {
+        const pool = this.pools.get(stateName);
+        if (!pool || pool.length === 0) return null;
+
+        const candidates = excludeKey ? pool.filter((entry) => entry.key !== excludeKey) : pool;
+        if (candidates.length === 0) return pool[0] ?? null;
+
+        const total = candidates.reduce((sum, entry) => sum + (entry.weight || 0), 0);
+        if (total <= 0) return candidates[0] ?? null;
+
+        let roll = Math.random() * total;
+        for (const entry of candidates) {
+            roll -= entry.weight || 0;
+            if (roll <= 0) return entry;
+        }
+
+        return candidates[0] ?? null;
+    }
+
+    setState(stateName: string): WeightedAnimationEntry | null {
+        const pool = this.pools.get(stateName);
+        if (!pool || pool.length === 0) return null;
+
+        const now = performance.now();
+        if (this.activeState === stateName && this.activeEntry && now - this.lastRollAt < this.minRollMs) {
+            return this.activeEntry;
+        }
+
+        const nextEntry = this.chooseWeightedEntry(
+            stateName,
+            this.activeState === stateName ? this.activeEntry?.key : undefined,
+        );
+        if (!nextEntry || !nextEntry.action) return null;
+
+        if (this.activeEntry && this.activeEntry.action && this.activeEntry.action !== nextEntry.action) {
+            this.activeEntry.action.fadeOut(0.25);
+        }
+
+        nextEntry.action.reset();
+        nextEntry.action.fadeIn(0.25);
+        nextEntry.action.setLoop(THREE.LoopRepeat, Infinity);
+        nextEntry.action.setEffectiveWeight(1);
+        nextEntry.action.paused = false;
+
+        if (!nextEntry.action.isRunning()) {
+            nextEntry.action.play();
+        }
+
+        this.activeState = stateName;
+        this.activeEntry = nextEntry;
+        this.lastRollAt = now;
+        return nextEntry;
+    }
+
+    getActiveEntry(): WeightedAnimationEntry | null {
+        return this.activeEntry;
+    }
+
+    update(_deltaTime: number) {
+        if (!this.activeState || !this.activeEntry || !this.activeEntry.action) return;
+
+        const clip = this.activeEntry.action.getClip();
+        if (!clip) return;
+
+        const remaining = Math.max(0, clip.duration - this.activeEntry.action.time);
+        const nearEnd = remaining <= Math.min(0.3, Math.max(0.12, clip.duration * 0.15));
+        const now = performance.now();
+
+        if (nearEnd && now - this.lastRollAt > this.minRollMs) {
+            const nextEntry = this.chooseWeightedEntry(this.activeState, this.activeEntry.key);
+            if (nextEntry && nextEntry.action && nextEntry.action !== this.activeEntry.action) {
+                this.setState(this.activeState);
+            }
+        }
+    }
+}
 
 class Avatar {
     currentVrm: any = undefined;
@@ -21,6 +243,21 @@ class Avatar {
     handObject: THREE.Object3D = null;
     handAnchor: THREE.Group = null;
     customTexture: THREE.Texture = null;
+    animationMixer: THREE.AnimationMixer | null = null;
+    animationActions: Map<string, THREE.AnimationAction> = new Map();
+    activeAnimationAction: THREE.AnimationAction | null = null;
+    activeOfficialState: string | null = null;
+    weightedAnimationPool: WeightedAnimationPoolController | null = null;
+    useOfficialAnimationPlayer: boolean = false;
+    keepCharacterAnchored: boolean = true;
+    loopBlendWindowSec: number = 0.90;
+    officialStateMap: Record<string, string | null> = {
+        idle: "idle",
+        thinking: "thinking",
+        listening: "idle",
+        speaking: "talking",
+        grabbing: "thinking",
+    };
 
     constructor(avatar_canvas: string, VRM_MODEL_PATH: string, loadingDiv: HTMLElement) {
 
@@ -39,7 +276,7 @@ class Avatar {
             0.1,
             20.0,
         );
-        this.camera.position.set(0.0, 0.35, 1.3);
+        this.camera.position.set(0.0, 0.35, 1.7);
 
 
         this.scene = new THREE.Scene();
@@ -67,9 +304,17 @@ class Avatar {
                 });
 
                 this.currentVrm = vrm;
+
+                // Required if a VRMA clip contains lookAt tracks.
+                if (vrm.lookAt) {
+                    const lookAtQuatProxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
+                    vrm.scene.add(lookAtQuatProxy);
+                }
+
                 this.scene.add(vrm.scene);
                 loadingDiv.classList.add("hidden");
                 console.log("VRM caricato!", vrm);
+                void this.initializeOfficialAnimations();
             },
             (progress) => {
                 const percent = (100.0 * (progress.loaded / progress.total)).toFixed(
@@ -99,7 +344,271 @@ class Avatar {
             this.previousAnimationState = this.currentAnimationState;
             this.currentAnimationState = newState;
             this.animationTransitionTime = 0; // Resetta il timer di transizione
+
+            if (this.useOfficialAnimationPlayer) {
+                this.playOfficialAnimationState(newState);
+            }
         }
+    }
+
+    resolveOfficialAnimationState(state: string): string {
+        return this.officialStateMap[state] ?? "idle";
+    }
+
+    sanitizeClipForInPlaceMotion(clip: THREE.AnimationClip): THREE.AnimationClip {
+        if (!this.keepCharacterAnchored || !this.currentVrm?.humanoid) {
+            return clip;
+        }
+
+        const hipsNode = this.currentVrm.humanoid.getNormalizedBoneNode("hips");
+        const blockedTrackNames = new Set<string>([
+            "hips.position",
+            "hipsParent.position",
+            "Armature.position",
+            "Root.position",
+        ]);
+
+        if (hipsNode?.name) {
+            blockedTrackNames.add(`${hipsNode.name}.position`);
+        }
+
+        const filteredTracks = clip.tracks.filter((track) => {
+            if (blockedTrackNames.has(track.name)) {
+                return false;
+            }
+
+            // Safety net for some exporters that encode root translations with generic names.
+            if (track.name.toLowerCase().endsWith(".position")) {
+                const lower = track.name.toLowerCase();
+                if (
+                    lower.includes("hip") ||
+                    lower.includes("root") ||
+                    lower.includes("armature") ||
+                    lower.includes("hipsparent")
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+
+        if (filteredTracks.length === clip.tracks.length) {
+            return clip;
+        }
+
+        if (filteredTracks.length === 0) {
+            console.warn(`VRMA clip ${clip.name} became empty after filtering; using original clip.`);
+            return clip;
+        }
+
+        return new THREE.AnimationClip(`${clip.name}_inPlace`, clip.duration, filteredTracks);
+    }
+
+    makeClipLoopSeamless(clip: THREE.AnimationClip): THREE.AnimationClip {
+        const seamlessTracks = clip.tracks.map((track) => {
+            const clonedTrack = track.clone();
+            const valueSize = typeof clonedTrack.getValueSize === "function" ? clonedTrack.getValueSize() : 0;
+
+            if (!valueSize || !clonedTrack.values || clonedTrack.values.length < valueSize * 2) {
+                return clonedTrack;
+            }
+
+            const values = clonedTrack.values;
+            const firstOffset = 0;
+            const lastOffset = values.length - valueSize;
+
+            for (let i = 0; i < valueSize; i += 1) {
+                values[lastOffset + i] = values[firstOffset + i];
+            }
+
+            return clonedTrack;
+        });
+
+        return new THREE.AnimationClip(`${clip.name}_seamless`, clip.duration, seamlessTracks);
+    }
+
+    addLoopBlendWindow(clip: THREE.AnimationClip, blendWindowSec = 0.18): THREE.AnimationClip {
+        const duration = clip.duration;
+        // Keep loop blending subtle and proportional: an oversized window can flatten
+        // short clips (often perceived as "animation not loading").
+        const effectiveWindow = Math.min(blendWindowSec, duration * 0.2);
+
+        if (!duration || duration <= 0 || effectiveWindow <= 0.01) {
+            return clip;
+        }
+
+        const loopBlendStart = duration - effectiveWindow;
+
+        const blendedTracks = clip.tracks.map((track) => {
+            const clonedTrack = track.clone();
+            const valueSize = typeof clonedTrack.getValueSize === "function" ? clonedTrack.getValueSize() : 0;
+
+            if (!valueSize || !clonedTrack.times || clonedTrack.times.length < 2) {
+                return clonedTrack;
+            }
+
+            const interpolant = clonedTrack.createInterpolant(new Float32Array(valueSize));
+            const blendStartSample = interpolant.evaluate(loopBlendStart);
+
+            const firstValue: number[] = [];
+            for (let i = 0; i < valueSize; i += 1) {
+                firstValue.push(clonedTrack.values[i]);
+            }
+
+            const keptTimes: number[] = [];
+            const keptValues: number[] = [];
+            for (let i = 0; i < clonedTrack.times.length; i += 1) {
+                const t = clonedTrack.times[i];
+                if (t < loopBlendStart) {
+                    keptTimes.push(t);
+                    const base = i * valueSize;
+                    for (let j = 0; j < valueSize; j += 1) {
+                        keptValues.push(clonedTrack.values[base + j]);
+                    }
+                }
+            }
+
+            keptTimes.push(loopBlendStart);
+            for (let j = 0; j < valueSize; j += 1) {
+                keptValues.push(blendStartSample[j]);
+            }
+
+            keptTimes.push(duration);
+            for (let j = 0; j < valueSize; j += 1) {
+                keptValues.push(firstValue[j]);
+            }
+
+            clonedTrack.times = new Float32Array(keptTimes);
+            clonedTrack.values = new Float32Array(keptValues);
+            return clonedTrack;
+        });
+
+        return new THREE.AnimationClip(`${clip.name}_loopBlend`, clip.duration, blendedTracks);
+    }
+
+    async initializeOfficialAnimations() {
+        if (!this.currentVrm) return;
+
+        const loader = new GLTFLoader();
+        loader.crossOrigin = "anonymous";
+        loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+
+        const stateToPool: Record<string, Array<{ key: string; url: string; weight: number }>> = {
+            idle: [
+                { key: "idle_1", url: "/animations/idle_1.vrma", weight: 80 },
+                { key: "idle_2", url: "/animations/idle_2.vrma", weight: 20 },
+            ],
+            talking: [
+                { key: "talk_1", url: "/animations/talking.vrma", weight: 100 },
+            ],
+            thinking: [
+                { key: "think_1", url: "/animations/thinking.vrma", weight: 100 },
+            ],
+        };
+
+        this.animationMixer = new THREE.AnimationMixer(this.currentVrm.scene);
+        this.animationActions.clear();
+        this.weightedAnimationPool = new WeightedAnimationPoolController(this.animationMixer, this.currentVrm);
+
+        for (const [state, entries] of Object.entries(stateToPool)) {
+            this.weightedAnimationPool.registerState(state, entries);
+            await this.weightedAnimationPool.loadState(state, loader);
+        }
+
+        if (!this.weightedAnimationPool.hasState("idle") && this.animationActions.size === 0) {
+            console.warn("Nessun VRMA caricato, uso fallback procedurale.");
+            this.useOfficialAnimationPlayer = false;
+            return;
+        }
+
+        this.useOfficialAnimationPlayer = true;
+        this.playOfficialAnimationState(this.currentAnimationState, true);
+        console.log("Animation player ufficiale attivo (VRMA con weighted pool).");
+    }
+
+    playOfficialAnimationState(state: string, force = false): boolean {
+        if (!this.useOfficialAnimationPlayer || !this.animationMixer) return false;
+
+        const resolvedState = this.resolveOfficialAnimationState(state);
+
+        if (this.weightedAnimationPool?.hasState(resolvedState)) {
+            const activeEntry = this.weightedAnimationPool.getActiveEntry();
+            if (!force && this.activeOfficialState === resolvedState && this.activeAnimationAction && activeEntry?.action === this.activeAnimationAction) {
+                return true;
+            }
+
+            const nextEntry = this.weightedAnimationPool.setState(resolvedState);
+            const targetAction = nextEntry?.action ?? null;
+
+            if (!targetAction) return false;
+            if (!force && this.activeOfficialState === resolvedState && this.activeAnimationAction === targetAction) {
+                return true;
+            }
+
+            this.animationActions.forEach((action, key) => {
+                if (key !== resolvedState) {
+                    action.fadeOut(this.animationTransitionDuration);
+                }
+            });
+
+            this.animationActions.set(resolvedState, targetAction);
+            targetAction.enabled = true;
+            targetAction.setLoop(THREE.LoopRepeat, Infinity);
+            targetAction.setEffectiveTimeScale(1);
+            targetAction.setEffectiveWeight(1);
+            targetAction.paused = false;
+
+            if (this.activeAnimationAction && this.activeAnimationAction !== targetAction) {
+                targetAction.crossFadeFrom(this.activeAnimationAction, this.animationTransitionDuration, false);
+            } else {
+                targetAction.fadeIn(this.animationTransitionDuration);
+            }
+
+            this.activeAnimationAction = targetAction;
+            this.activeOfficialState = resolvedState;
+            console.log(`Animation state -> ${state} (weighted clip: ${activeEntry?.key ?? resolvedState})`);
+            return true;
+        }
+
+        const targetAction =
+            this.animationActions.get(resolvedState) ?? this.animationActions.get("idle");
+
+        if (!targetAction) return false;
+        if (!force && this.activeOfficialState === resolvedState) {
+            return true;
+        }
+
+        this.animationActions.forEach((action, key) => {
+            if (key !== resolvedState) {
+                action.fadeOut(this.animationTransitionDuration);
+            }
+        });
+
+        if (force) {
+            targetAction.reset();
+        }
+
+        targetAction.enabled = true;
+        targetAction.setLoop(THREE.LoopRepeat, Infinity);
+        targetAction.setEffectiveTimeScale(1);
+        targetAction.setEffectiveWeight(1);
+        targetAction.paused = false;
+
+        if (!targetAction.isRunning()) {
+            targetAction.play();
+        }
+
+        if (this.activeAnimationAction && this.activeAnimationAction !== targetAction) {
+            targetAction.crossFadeFrom(this.activeAnimationAction, this.animationTransitionDuration, false);
+        } else {
+            targetAction.fadeIn(this.animationTransitionDuration);
+        }
+
+        this.activeAnimationAction = targetAction;
+        this.activeOfficialState = resolvedState;
+        console.log(`Animation state -> ${state} (clip: ${resolvedState})`);
+        return true;
     }
 
     // ========== ANIMATION FUNCTIONS ==========
@@ -163,7 +672,7 @@ class Avatar {
         if (rightShoulder)
             rightShoulder.rotation.z = Math.sin(time * 0.5 + Math.PI) * 0.02;
 
-        
+
     }
 
     // ========== LISTENING ANIMATION ==========
@@ -299,29 +808,29 @@ class Avatar {
 
         const rightUpperArm = humanoid.getNormalizedBoneNode("rightUpperArm");
         const rightLowerArm = humanoid.getNormalizedBoneNode("rightLowerArm");
- 
+
         if (this.customTexture != null) {
             this.customTexture.flipY = false; // flips the texture vertically
             const plane = new THREE.Mesh(
                 new THREE.PlaneGeometry(0.15, 0.15),
-                            new THREE.MeshBasicMaterial({ 
-                map: this.customTexture,
-                side: THREE.DoubleSide
-            })
+                new THREE.MeshBasicMaterial({
+                    map: this.customTexture,
+                    side: THREE.DoubleSide
+                })
             );
             this.addObjectToHand(plane);
 
-                    if (rightUpperArm) {
-            rightUpperArm.rotation.z = 1.4 - Math.sin(time * 1.5) * 0.03;
-            rightUpperArm.rotation.x = -0.5 + Math.sin(time * 1.2 + Math.PI) * 0.04;
+            if (rightUpperArm) {
+                rightUpperArm.rotation.z = 1.4 - Math.sin(time * 1.5) * 0.03;
+                rightUpperArm.rotation.x = -0.5 + Math.sin(time * 1.2 + Math.PI) * 0.04;
+            }
+
+            if (rightLowerArm) {
+                rightLowerArm.rotation.x = -1.15 + Math.sin(time * 1.8 + Math.PI) * 0.03;
+                rightLowerArm.rotation.z = 1.7 + Math.sin(time * 1.8 + Math.PI) * 0.03;
+            }
         }
 
-        if (rightLowerArm) {
-            rightLowerArm.rotation.x = -1.15 + Math.sin(time * 1.8 + Math.PI) * 0.03;
-            rightLowerArm.rotation.z = 1.7 + Math.sin(time * 1.8 + Math.PI) * 0.03;
-        }
-        }
-      
 
 
 
@@ -341,99 +850,12 @@ class Avatar {
     }
 
     // ========== UPDATE CHARACTER ANIMATION MASTER ==========
-    updateCharacterAnimation(humanoid, deltaTime, time) {
+    updateCharacterAnimation(humanoid) {
         if (!humanoid) return;
 
-        // Aggiorna timer di transizione
-        if (this.animationTransitionTime < this.animationTransitionDuration) {
-            this.animationTransitionTime += deltaTime;
-        }
-
-        const blendFactor = Math.min(
-            this.animationTransitionTime / this.animationTransitionDuration,
-            1.0
-        );
-
-        // Blink regolare
-        if (this.currentVrm && this.currentVrm.expressionManager) {
-            const blinkCycle = Math.sin(time * 2) * 0.5 + 0.5;
-            if (blinkCycle > 0.85) {
-                this.currentVrm.expressionManager.setValue(
-                    "blink",
-                    (blinkCycle - 0.85) / 0.15,
-                );
-            } else {
-                this.currentVrm.expressionManager.setValue("blink", 0);
-            }
-        }
-
-        // Durante la transizione, miscela le due animazioni
-        if (blendFactor < 1.0) {
-            // Crea una copia dello stato delle ossa prima dell'animazione precedente
-            const skeletonState = {};
-
-            // Esegui animazione precedente e salva lo stato
-            this.captureSkeletonState(humanoid, skeletonState);
-            switch (this.previousAnimationState) {
-                case "idle":
-                    this.updateIdleAnimation(humanoid, time);
-                    break;
-                case "listening":
-                    this.updateListeningAnimation(humanoid, time);
-                    break;
-                case "speaking":
-                    this.updateSpeakingAnimation(humanoid, time);
-                    break;
-                case "thinking":
-                    this.updateThinkingAnimation(humanoid, time);
-                    break;
-                case "grabbing":
-                    this.updateGrabbingAnimation(humanoid, time);
-                    break;
-            }
-            const prevState = this.captureSkeletonState(humanoid, {});
-
-            // Esegui animazione nuova
-            switch (this.currentAnimationState) {
-                case "idle":
-                    this.updateIdleAnimation(humanoid, time);
-                    break;
-                case "listening":
-                    this.updateListeningAnimation(humanoid, time);
-                    break;
-                case "speaking":
-                    this.updateSpeakingAnimation(humanoid, time);
-                    break;
-                case "thinking":
-                    this.updateThinkingAnimation(humanoid, time);
-                    break;
-                case "grabbing":
-                    this.updateGrabbingAnimation(humanoid, time);
-                    break;
-            }
-            const nextState = this.captureSkeletonState(humanoid, {});
-
-            // Blend tra i due stati
-            this.blendSkeletonStates(humanoid, prevState, nextState, blendFactor);
-        } else {
-            // Nessuna transizione, esegui solo animazione corrente
-            switch (this.currentAnimationState) {
-                case "idle":
-                    this.updateIdleAnimation(humanoid, time);
-                    break;
-                case "listening":
-                    this.updateListeningAnimation(humanoid, time);
-                    break;
-                case "speaking":
-                    this.updateSpeakingAnimation(humanoid, time);
-                    break;
-                case "thinking":
-                    this.updateThinkingAnimation(humanoid, time);
-                    break;
-                case "grabbing":
-                    this.updateGrabbingAnimation(humanoid, time);
-                    break;
-            }
+        if (this.useOfficialAnimationPlayer) {
+            this.playOfficialAnimationState(this.currentAnimationState);
+            return;
         }
     }
 
@@ -713,16 +1135,24 @@ class Avatar {
         const deltaTime = this.clock.getDelta();
         this.idleTime += deltaTime;
 
+        if (this.animationMixer) {
+            this.animationMixer.update(deltaTime);
+        }
+
+        if (this.weightedAnimationPool) {
+            this.weightedAnimationPool.update(deltaTime);
+        }
+
         if (this.currentVrm) {
             // Imposta posa iniziale una volta
-            if (!this.isInitialPoseSet) {
+            if (!this.isInitialPoseSet && !this.useOfficialAnimationPlayer) {
                 this.setNaturalPose();
             }
 
             // Aggiorna animazioni del personaggio PRIMA di vrm.update()
             // così i transform normalizzati vengono copiati ai raw bone nello stesso frame
             if (this.currentVrm.humanoid) {
-                this.updateCharacterAnimation(this.currentVrm.humanoid, deltaTime, this.idleTime);
+                this.updateCharacterAnimation(this.currentVrm.humanoid);
             }
 
             this.currentVrm.update(deltaTime);
