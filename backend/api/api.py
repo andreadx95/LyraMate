@@ -1,18 +1,16 @@
-from ctypes import Array
-from pydoc import text
-from fastapi import FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect, Depends, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 import uvicorn
 from pathlib import Path
+import asyncio
 import os
 import sys
-import ast
 import base64
 import re
-from typing import Optional
+from typing import Any, Dict, Optional
 import uuid
 from dotenv import load_dotenv
 
@@ -21,8 +19,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from speech.stt import SpeechToText
 from llm.llm import LLM
+from llm.providers import PROVIDERS, LLMError, create_provider
 from speech.tts import TextToSpeech
 from utils.executor import run_ai_code, run_ai_code_async, extract_code
+from config.settings import (
+    LLM_PRESETS,
+    WHISPER_DEVICES,
+    WHISPER_MODELS,
+    SettingsStore,
+    available_piper_voices,
+)
+from api.security import OriginGuard, allowed_origins, require_local
 from version import __version__
 
 # Base directory (backend/)
@@ -37,53 +44,76 @@ TEMP_AUDIO_DIR = BASE_DIR / "temp_audio"
 # Initialize FastAPI
 app = FastAPI(title="LyraMate API", version=__version__)
 
-# CORS for frontend
+# Only the LyraMate app may call the API from a browser context.
+_origins = allowed_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(OriginGuard, origins=_origins)
 
 # Initialize components
+settings_store: Optional[SettingsStore] = None
 stt = None
 llm = None
 tts = None
+_settings_lock = asyncio.Lock()
+
+
+def _load_stt(stt_settings):
+    print(f"📝 Loading Whisper: {stt_settings.model} on {stt_settings.device}")
+    return SpeechToText.from_settings(stt_settings)
+
+
+def _load_llm(llm_settings):
+    instance = LLM(llm_settings)
+    info = instance.describe()
+    print(f"   Provider: {info['provider']} | Model: {info['model']} | URL: {info['base_url']}")
+    return instance
+
+
+def _load_tts(tts_settings):
+    print(f"🎙️ Loading Piper TTS: {tts_settings.voice}")
+    return TextToSpeech(voice=tts_settings.voice)
+
 
 @app.on_event("startup")
 async def startup_event():
     """Initialize components on startup"""
-    global stt, llm, tts
-    
+    global settings_store, stt, llm, tts
+
     print("🚀 Initializing LyraMate...")
+    settings_store = SettingsStore()
+    settings = settings_store.current
+
     # STT
     try:
-        print("📝 Loading Whisper: " + os.getenv("WHISPER_MODEL", "base") + " on " + os.getenv("WHISPER_DEVICE", "cuda"))
-        stt = SpeechToText(model_size=os.getenv("WHISPER_MODEL", "base"), device=os.getenv("WHISPER_DEVICE", "cuda"))
+        stt = _load_stt(settings.stt)
     except Exception as e:
         print(f"❌ STT unavailable: {e}")
         print("   Speech recognition will be disabled.")
         stt = None
-    
+
     # LLM
     try:
         print("🧠 Loading LLM...")
-        llm = LLM(model=os.getenv("OLLAMA_MODEL", "llama3.2:3b"))
+        llm = _load_llm(settings.llm)
     except Exception as e:
         print(f"❌ LLM unavailable: {e}")
-        print("   Make sure Ollama is running (ollama serve).")
+        print("   Check the LLM settings (settings.json or the Settings panel).")
         llm = None
-    
+
     # TTS
     try:
-        print("🎙️ Loading Piper TTS...")
-        tts = TextToSpeech(voice=os.getenv("PIPER_MODEL", "en_US-amy-medium"))
+        tts = _load_tts(settings.tts)
     except Exception as e:
         print(f"❌ TTS unavailable: {e}")
         print("   Text-to-speech will be disabled.")
         tts = None
-    
+
     components_ok = sum(1 for c in [stt, llm, tts] if c is not None)
     print(f"\n{'✅' if components_ok == 3 else '⚠️'} LyraMate started ({components_ok}/3 components active)")
 
@@ -139,7 +169,8 @@ async def root():
             "stt": stt is not None,
             "llm": llm is not None,
             "tts": tts is not None
-        }
+        },
+        "llm": llm.describe() if llm is not None else None,
     }
 
 @app.post("/voice-transcribe")
@@ -183,7 +214,7 @@ async def voice_chat(
     Output: text response + audio
     """
     if llm is None:
-        return {"error": "LLM unavailable. Make sure Ollama is running.", "transcription": None, "response": None, "audio_file": None}
+        return {"error": "LLM unavailable. Check the LLM settings.", "transcription": None, "response": None, "audio_file": None}
 
     # If image provided, encode to base64
     image_b64 = None
@@ -255,13 +286,150 @@ async def reset_conversation():
     return {"message": "Conversation reset"}
 
 
+# === SETTINGS ===
+
+def _status() -> Dict[str, bool]:
+    return {"stt": stt is not None, "llm": llm is not None, "tts": tts is not None}
+
+
+def _validation_message(e: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()
+    )
+
+
+def _settings_payload(extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    payload = {
+        "settings": settings_store.current.public(),
+        "status": _status(),
+        "options": {
+            "llm_providers": list(PROVIDERS),
+            "llm_presets": LLM_PRESETS,
+            "whisper_models": WHISPER_MODELS,
+            "whisper_devices": WHISPER_DEVICES,
+            "piper_voices": available_piper_voices(),
+        },
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+@app.get("/settings", dependencies=[Depends(require_local)])
+async def get_settings():
+    """Current backend settings (the API key is never returned) and the allowed values."""
+    return _settings_payload()
+
+
+@app.patch("/settings", dependencies=[Depends(require_local)])
+async def update_settings(patch: Dict[str, Any] = Body(...)):
+    """
+    Partial update, e.g. {"llm": {"model": "qwen3:8b"}}.
+    Only the components whose settings changed are reloaded; if a reload fails
+    nothing is saved and the old component keeps running.
+    """
+    global stt, llm, tts
+    loop = asyncio.get_running_loop()
+
+    async with _settings_lock:
+        try:
+            new, changed = settings_store.preview(patch)
+        except ValidationError as e:
+            return JSONResponse(status_code=400, content={"detail": _validation_message(e)})
+
+        if not changed:
+            return _settings_payload({"changed": {}, "reloaded": []})
+
+        # 1. Prepare the new components (may fail: nothing applied yet).
+        new_stt = new_tts = None
+        stt_fields = set(changed.get("stt", []))
+        if "tts" in changed:
+            if new.tts.voice not in available_piper_voices():
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": f"Piper voice '{new.tts.voice}' not found in models/piper."},
+                )
+            try:
+                new_tts = await loop.run_in_executor(None, _load_tts, new.tts)
+            except Exception as e:
+                return JSONResponse(status_code=400, content={"detail": f"Cannot load the voice: {e}"})
+
+        if stt_fields & {"model", "device"} or (stt_fields and stt is None):
+            try:
+                new_stt = await loop.run_in_executor(None, _load_stt, new.stt)
+            except Exception as e:
+                return JSONResponse(status_code=400, content={"detail": f"Cannot load Whisper: {e}"})
+
+        # 2. Save, then swap the components in.
+        settings_store.commit(new)
+        reloaded = []
+
+        if new_stt is not None:
+            stt = new_stt
+            reloaded.append("stt")
+        elif stt_fields and stt is not None:
+            stt.configure(language=new.stt.language, beam_size=new.stt.beam_size, vad_filter=new.stt.vad_filter)
+            reloaded.append("stt")
+
+        if new_tts is not None:
+            tts = new_tts
+            reloaded.append("tts")
+
+        if "llm" in changed:
+            try:
+                if llm is None:
+                    llm = await loop.run_in_executor(None, _load_llm, new.llm)
+                else:
+                    await loop.run_in_executor(None, llm.configure, new.llm)
+                reloaded.append("llm")
+            except Exception as e:
+                print(f"❌ LLM reconfigure error: {e}")
+
+        print(f"⚙️ Settings updated: {changed} (reloaded: {reloaded})")
+        return _settings_payload({"changed": changed, "reloaded": reloaded})
+
+
+class LLMProbeRequest(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None  # None = use the saved key
+
+
+@app.post("/settings/llm/models", dependencies=[Depends(require_local)])
+async def probe_llm_server(req: LLMProbeRequest):
+    """
+    Check an LLM server (saved or not yet saved) and list its models.
+    Used by the Settings panel for "Test connection" and the model list.
+    """
+    current = settings_store.current.llm
+    overrides = {k: v for k, v in req.model_dump().items() if v is not None}
+    try:
+        candidate = current.model_copy(update=overrides)
+        candidate = type(current).model_validate(candidate.model_dump())
+        provider = create_provider(candidate)
+    except (ValidationError, ValueError) as e:
+        message = _validation_message(e) if isinstance(e, ValidationError) else str(e)
+        return {"available": False, "models": [], "error": message}
+
+    loop = asyncio.get_running_loop()
+    try:
+        models = await loop.run_in_executor(None, provider.list_models)
+        return {"available": True, "models": models, "error": None}
+    except LLMError as e:
+        return {"available": False, "models": [], "error": e.spoken}
+    except Exception as e:
+        return {"available": False, "models": [], "error": str(e)}
+    finally:
+        provider.close()
+
+
 # WebSocket for real-time streaming (test)
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     
     if llm is None:
-        await websocket.send_json({"error": "LLM unavailable. Make sure Ollama is running."})
+        await websocket.send_json({"error": "LLM unavailable. Check the LLM settings."})
         await websocket.close()
         return
     
@@ -277,7 +445,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 })
             else:
                 # Process message
-                llm_response = llm.chat(data)
+                llm_response = await llm.chat_async(data)
                 
                 await websocket.send_json({
                     "response": llm_response["response"]
@@ -292,7 +460,7 @@ async def websocket_voice_stream(websocket: WebSocket):
     await websocket.accept()
 
     if llm is None:
-        await websocket.send_json({"type": "error", "error": "LLM unavailable. Make sure Ollama is running."})
+        await websocket.send_json({"type": "error", "error": "LLM unavailable. Check the LLM settings."})
         await websocket.close()
         return
 
@@ -320,7 +488,7 @@ async def websocket_voice_stream(websocket: WebSocket):
             tts_pending = ""
             sequence = 0
 
-            for chunk in llm.chat_stream(user_message, **stream_kwargs):
+            async for chunk in llm.chat_stream_async(user_message, **stream_kwargs):
                 full_response_parts.append(chunk)
                 await websocket.send_json({"type": "text_chunk", "chunk": chunk})
 

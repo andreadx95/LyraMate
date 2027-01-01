@@ -1,5 +1,5 @@
-# LLM
-ollama
+# LLM (OpenAI-compatible HTTP API)
+httpx
 
 # STT
 faster-whisper

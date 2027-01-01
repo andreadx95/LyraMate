@@ -12,6 +12,17 @@ Features marked *(testing)* work but are still being evaluated.
 - Single app version in the `VERSION` file, shown by the backend and in the settings panel.
 - `scripts/bump-version.py` to set the version everywhere and open its changelog section.
 - GitHub Actions build of the Windows frontend app (frontend only: the backend is installed separately).
+- Generic OpenAI-compatible LLM provider: works with Ollama, llama.cpp, LM Studio, vLLM and cloud APIs, with streaming and images.
+- Backend-owned settings (`backend/settings.json`) with a settings API; LLM, Whisper and voice changes apply without restarting.
+- Dedicated settings window with app, language model (presets, connection test, model list), assistant and speech sections.
+
+### Changed
+- The LLM server, model and other options moved from `.env` to the settings window; `.env` now only gives the initial values.
+- Ollama is used through its OpenAI-compatible endpoint; the `ollama` Python package is no longer needed.
+
+### Security
+- The API refuses browser requests from origins other than the LyraMate app, for HTTP and WebSocket.
+- The settings API answers only local clients.
 
 ## [0.1.0] - 2027-01-01
 

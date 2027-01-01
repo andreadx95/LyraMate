@@ -5,11 +5,17 @@ import { ScreenShareManager } from "./screen.ts";
 import { AudioRecorder } from "./audio.ts";
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getVersion } from "@tauri-apps/api/app";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { listen } from "@tauri-apps/api/event";
+import {
+  APP_SETTINGS_CHANGED,
+  SETTINGS_WINDOW_LABEL,
+  loadAppSettings,
+  type AppSettings,
+} from "./appSettings.ts";
 
 // ========== CONFIG ==========
-const DEFAULT_API_URL: string = "http://localhost:8000";
-let API_URL: string = localStorage.getItem("api_url") || "";
+let API_URL: string = loadAppSettings().apiUrl;
 const VRM_MODEL_PATH: string = "/models/Lyra.vrm";
 
 
@@ -26,11 +32,6 @@ const screenShareBtn: HTMLElement = document.getElementById("screen-share-btn");
 const webcamVideo: HTMLVideoElement = document.getElementById("webcam") as HTMLVideoElement;
 const screenShareVideo: HTMLVideoElement = document.getElementById("screen-share") as HTMLVideoElement;
 const settingsBtn: HTMLElement = document.getElementById("settings-btn");
-const settingsOverlay: HTMLElement = document.getElementById("settings-overlay");
-const settingsSaveBtn: HTMLElement = document.getElementById("settings-save-btn");
-const apiUrlInput: HTMLInputElement = document.getElementById("api-url-input") as HTMLInputElement;
-const webcamSelect: HTMLSelectElement = document.getElementById("webcam-select") as HTMLSelectElement;
-const micSelect: HTMLSelectElement = document.getElementById("mic-select") as HTMLSelectElement;
 
 // ========== STATE ==========
 let imageObject: File = null;
@@ -46,7 +47,7 @@ let activeResponseRevealLastTick = 0;
 const RESPONSE_REVEAL_CHARS_PER_SECOND = 55;
 
 const avatar = new Avatar("vrm-canvas", VRM_MODEL_PATH, loadingDiv);
-const savedDeviceId = localStorage.getItem("webcam_device_id") || undefined;
+const savedDeviceId = loadAppSettings().webcamDeviceId;
 const webcam = new WebcamManager(
   webcamVideo,
   document.getElementById("vrm-canvas"),
@@ -71,7 +72,7 @@ const screenShare = new ScreenShareManager(
   }
 );
 const recorder = new AudioRecorder({
-  deviceId: localStorage.getItem("mic_device_id") || undefined,
+  deviceId: loadAppSettings().micDeviceId,
   onStart: () => {
     avatar.setAnimationState("listening");
     micBtn.classList.add("recording");
@@ -740,92 +741,42 @@ screenShareBtn.addEventListener("click", () => {
 });
 
 // ========== SETTINGS ==========
-async function populateWebcamSelect() {
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const videoDevices = devices.filter(d => d.kind === "videoinput");
-    webcamSelect.innerHTML = '<option value="">Default</option>';
-    for (const device of videoDevices) {
-      const opt = document.createElement("option");
-      opt.value = device.deviceId;
-      opt.textContent = device.label || `Camera ${webcamSelect.options.length}`;
-      webcamSelect.appendChild(opt);
-    }
-    const saved = localStorage.getItem("webcam_device_id");
-    if (saved) webcamSelect.value = saved;
-  } catch (e) {
-    console.error("Failed to enumerate webcams:", e);
+// Settings live in their own window (settings.html); this window only applies them.
+async function openSettingsWindow() {
+  const existing = await WebviewWindow.getByLabel(SETTINGS_WINDOW_LABEL);
+  if (existing) {
+    await existing.unminimize();
+    await existing.show();
+    await existing.setFocus();
+    return;
   }
+  const win = new WebviewWindow(SETTINGS_WINDOW_LABEL, {
+    url: "settings.html",
+    title: "LyraMate Settings",
+    width: 460,
+    height: 720,
+    minWidth: 380,
+    minHeight: 480,
+    resizable: true,
+    center: true,
+    decorations: true,
+    transparent: false,
+    alwaysOnTop: false,
+  });
+  win.once("tauri://error", (e) => console.error("Cannot open the settings window:", e));
 }
 
-async function populateMicSelect() {
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const audioDevices = devices.filter(d => d.kind === "audioinput");
-    micSelect.innerHTML = '<option value="">Default</option>';
-    for (const device of audioDevices) {
-      const opt = document.createElement("option");
-      opt.value = device.deviceId;
-      opt.textContent = device.label || `Microphone ${micSelect.options.length}`;
-      micSelect.appendChild(opt);
-    }
-    const saved = localStorage.getItem("mic_device_id");
-    if (saved) micSelect.value = saved;
-  } catch (e) {
-    console.error("Failed to enumerate microphones:", e);
-  }
+function applyAppSettings(settings: AppSettings) {
+  API_URL = settings.apiUrl;
+  webcam.setDeviceId(settings.webcamDeviceId);
+  recorder.setDeviceId(settings.micDeviceId);
 }
 
-async function showAppVersion() {
-  const label = document.getElementById("app-version");
-  if (!label || label.textContent) return;
-  try {
-    label.textContent = `LyraMate v${await getVersion()}`;
-  } catch {
-    // Not running inside Tauri (plain browser): no version to show.
-  }
-}
-
-async function openSettings() {
-  apiUrlInput.value = API_URL || DEFAULT_API_URL;
-  showAppVersion();
-  await Promise.all([populateWebcamSelect(), populateMicSelect()]);
-  settingsOverlay.classList.remove("hidden");
-}
-
-function saveSettings() {
-  const url = apiUrlInput.value.trim().replace(/\/+$/, "");
-  if (!url) return;
-  API_URL = url;
-  localStorage.setItem("api_url", API_URL);
-  const selectedDevice = webcamSelect.value;
-  if (selectedDevice) {
-    localStorage.setItem("webcam_device_id", selectedDevice);
-  } else {
-    localStorage.removeItem("webcam_device_id");
-  }
-  webcam.setDeviceId(selectedDevice || undefined);
-  const selectedMic = micSelect.value;
-  if (selectedMic) {
-    localStorage.setItem("mic_device_id", selectedMic);
-  } else {
-    localStorage.removeItem("mic_device_id");
-  }
-  recorder.setDeviceId(selectedMic || undefined);
-  settingsOverlay.classList.add("hidden");
-}
-
-settingsBtn.addEventListener("click", openSettings);
-settingsSaveBtn.addEventListener("click", saveSettings);
-settingsOverlay.addEventListener("click", (e) => {
-  if (e.target === settingsOverlay && API_URL) settingsOverlay.classList.add("hidden");
-});
-apiUrlInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") saveSettings();
-});
+settingsBtn.addEventListener("click", openSettingsWindow);
+listen<AppSettings>(APP_SETTINGS_CHANGED, (event) => applyAppSettings(event.payload));
 
 // Show settings on first launch if no URL saved
-if (!API_URL) openSettings();
+if (!API_URL) openSettingsWindow();
 
 // ========== EXPRESSIONS (bonus) ==========
 setInterval(() => {
@@ -868,7 +819,7 @@ function setupCtrlPointerWindowDrag() {
   const appWindow = getCurrentWindow();
   const MOVE_THRESHOLD_PX = 8;
   const NO_DRAG_SELECTOR =
-    "#controls, #settings-overlay, #settings-modal, #transcript, #webcam, #screen-share, button, input, select, textarea, a, [data-no-drag]";
+    "#controls, #transcript, #webcam, #screen-share, button, input, select, textarea, a, [data-no-drag]";
 
   let activePointerId: number | null = null;
   let startX = 0;

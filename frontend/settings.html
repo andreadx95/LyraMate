@@ -1,0 +1,110 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>LyraMate Settings</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/assets/settings.css" />
+  </head>
+
+  <body>
+    <main id="settings-page">
+      <header>
+        <img src="/assets/logo.svg" alt="" />
+        <h1>Settings</h1>
+        <span id="app-version" class="app-version"></span>
+      </header>
+
+      <section>
+        <h2>App</h2>
+        <label for="api-url-input">Backend URL</label>
+        <input id="api-url-input" type="text" placeholder="http://localhost:8000" />
+        <div class="row">
+          <div>
+            <label for="webcam-select">Webcam</label>
+            <select id="webcam-select"><option value="">Default</option></select>
+          </div>
+          <div>
+            <label for="mic-select">Microphone</label>
+            <select id="mic-select"><option value="">Default</option></select>
+          </div>
+        </div>
+      </section>
+
+      <div id="backend-settings-note" class="settings-note"></div>
+
+      <div id="backend-settings-fields" class="hidden">
+        <section>
+          <h2>Language model</h2>
+          <div class="row">
+            <div>
+              <label for="llm-provider">Provider</label>
+              <select id="llm-provider"></select>
+            </div>
+            <div>
+              <label for="llm-preset">Server</label>
+              <select id="llm-preset"></select>
+            </div>
+          </div>
+          <label for="llm-base-url">Server URL</label>
+          <input id="llm-base-url" type="text" placeholder="http://localhost:11434/v1" />
+          <label for="llm-api-key">API key</label>
+          <input id="llm-api-key" type="password" autocomplete="off" />
+          <label for="llm-model">Model</label>
+          <div class="row inline">
+            <input id="llm-model" type="text" list="llm-model-list" autocomplete="off" />
+            <button id="llm-test-btn" class="secondary-btn">Test connection</button>
+          </div>
+          <datalist id="llm-model-list"></datalist>
+        </section>
+
+        <section>
+          <h2>Assistant</h2>
+          <div class="row">
+            <div>
+              <label for="llm-user-name">Your name</label>
+              <input id="llm-user-name" type="text" />
+            </div>
+            <div>
+              <label for="llm-assistant-name">Assistant name</label>
+              <input id="llm-assistant-name" type="text" />
+            </div>
+          </div>
+          <label for="llm-language">Reply language</label>
+          <input id="llm-language" type="text" placeholder="English" />
+        </section>
+
+        <section>
+          <h2>Speech</h2>
+          <div class="row">
+            <div>
+              <label for="stt-model">Whisper model</label>
+              <select id="stt-model"></select>
+            </div>
+            <div>
+              <label for="stt-device">Whisper device</label>
+              <select id="stt-device"></select>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label for="stt-language">Speech language</label>
+              <input id="stt-language" type="text" placeholder="en, it... empty = auto" />
+            </div>
+            <div>
+              <label for="tts-voice">Piper voice</label>
+              <select id="tts-voice"></select>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer>
+        <span id="save-note" class="settings-note"></span>
+        <button id="settings-save-btn">Save</button>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/settings.ts"></script>
+  </body>
+</html>
