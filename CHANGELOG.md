@@ -8,6 +8,8 @@ Features marked *(testing)* work but are still being evaluated.
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
 ### Added
 - Single app version in the `VERSION` file, shown by the backend and in the settings panel.
 - `scripts/bump-version.py` to set the version everywhere and open its changelog section.
