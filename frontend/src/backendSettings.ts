@@ -61,7 +61,6 @@ export class BackendSettingsPanel {
   private getApiUrl: () => string;
   private loaded: BackendSettings | null = null;
 
-  private section = el<HTMLElement>("backend-settings");
   private fields = el<HTMLElement>("backend-settings-fields");
   private note = el<HTMLElement>("backend-settings-note");
   private provider = el<HTMLSelectElement>("llm-provider");
@@ -244,9 +243,5 @@ export class BackendSettingsPanel {
       this.setNote(message, true);
       return { ok: false, message };
     }
-  }
-
-  get isOpen(): boolean {
-    return (this.section as HTMLDetailsElement).open;
   }
 }

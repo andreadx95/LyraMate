@@ -11,56 +11,6 @@
   </head>
 
   <body id="drop-zone">
-    <!-- Settings Modal -->
-    <div id="settings-overlay" class="hidden ">
-      <div id="settings-modal" class="tilt-in-fwd-tr">
-        <img src="/assets/logo.svg" alt="" srcset="" style="width: 80px; display:block; margin:10px auto"/>
-        <label for="api-url-input">Backend URL</label>
-        <input id="api-url-input" type="text" placeholder="http://localhost:8000"/>
-        <label for="webcam-select">Webcam</label>
-        <select id="webcam-select"><option value="">Default</option></select>
-        <label for="mic-select">Microphone</label>
-        <select id="mic-select"><option value="">Default</option></select>
-
-        <details id="backend-settings">
-          <summary>Backend</summary>
-          <div id="backend-settings-note" class="settings-note"></div>
-          <div id="backend-settings-fields" class="hidden">
-            <h4>Language model</h4>
-            <label for="llm-provider">Provider</label>
-            <select id="llm-provider"></select>
-            <label for="llm-preset">Server</label>
-            <select id="llm-preset"></select>
-            <input id="llm-base-url" type="text" placeholder="http://localhost:11434/v1"/>
-            <label for="llm-api-key">API key</label>
-            <input id="llm-api-key" type="password" autocomplete="off"/>
-            <label for="llm-model">Model</label>
-            <input id="llm-model" type="text" list="llm-model-list" autocomplete="off"/>
-            <datalist id="llm-model-list"></datalist>
-            <button id="llm-test-btn" class="secondary-btn">Test connection</button>
-            <label for="llm-language">Reply language</label>
-            <input id="llm-language" type="text" placeholder="English"/>
-            <label for="llm-user-name">Your name</label>
-            <input id="llm-user-name" type="text"/>
-            <label for="llm-assistant-name">Assistant name</label>
-            <input id="llm-assistant-name" type="text"/>
-
-            <h4>Speech</h4>
-            <label for="stt-model">Whisper model</label>
-            <select id="stt-model"></select>
-            <label for="stt-device">Whisper device</label>
-            <select id="stt-device"></select>
-            <label for="stt-language">Speech language (en, it... empty = auto)</label>
-            <input id="stt-language" type="text"/>
-            <label for="tts-voice">Piper voice</label>
-            <select id="tts-voice"></select>
-          </div>
-        </details>
-
-        <button id="settings-save-btn">Save</button>
-      </div>
-    </div>
-
     <!-- Loading screen -->
     <div id="loading">
       <div></div>
