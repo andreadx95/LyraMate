@@ -53,6 +53,12 @@ section {
   border-bottom: 1px solid var(--border-color);
 }
 
+.app-version {
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
 h2 {
   font-size: 13px;
   font-weight: 600;

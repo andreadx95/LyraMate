@@ -30,6 +30,7 @@ from config.settings import (
     available_piper_voices,
 )
 from api.security import OriginGuard, allowed_origins, require_local
+from version import __version__
 
 # Base directory (backend/)
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -41,7 +42,7 @@ load_dotenv(dotenv_path=ENV_FILE)
 TEMP_AUDIO_DIR = BASE_DIR / "temp_audio"
 
 # Initialize FastAPI
-app = FastAPI(title="LyraMate API", version="1.0.0")
+app = FastAPI(title="LyraMate API", version=__version__)
 
 # Only the LyraMate app may call the API from a browser context.
 _origins = allowed_origins()
@@ -163,6 +164,7 @@ async def root():
     return {
         "status": "online",
         "message": "LyraMate API is running",
+        "version": __version__,
         "components": {
             "stt": stt is not None,
             "llm": llm is not None,

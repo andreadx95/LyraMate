@@ -193,6 +193,25 @@ npm run tauri build
 
 Output: standalone executable in `frontend/src-tauri/target/release/bundle/`
 
+> **Frontend only.** The build contains only the desktop app (avatar and settings). The Python backend is not included: install and start it separately as described above.
+
+### Automatic builds (GitHub Actions)
+
+Every push and pull request to `dev` or `main` builds the Windows app with [`build-frontend-windows.yml`](.github/workflows/build-frontend-windows.yml) (**frontend only**). The installers can be downloaded from the run's artifacts:
+
+- from `main`: version `X.Y.Z`, NSIS (`.exe`) and MSI installers;
+- from `dev`, pull requests and manual runs: version `X.Y.Z-dev.<run number>`, NSIS installer only.
+
+## Versioning
+
+LyraMate follows [Semantic Versioning](https://semver.org/) (still `0.x`) with a single version for the whole app, kept in [`VERSION`](VERSION). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md): add your lines under `[Unreleased]` with each change. To release:
+
+```bash
+python scripts/bump-version.py 0.2.0   # updates VERSION, the frontend files and the changelog
+```
+
+Then merge into `main` and tag it `v0.2.0`.
+
 
 
 ## LyraMate Usage

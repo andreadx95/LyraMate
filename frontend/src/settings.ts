@@ -1,4 +1,5 @@
 // Settings window: app settings (backend URL, webcam, microphone) and backend settings.
+import { getVersion } from "@tauri-apps/api/app";
 import { emit } from "@tauri-apps/api/event";
 import { BackendSettingsPanel } from "./backendSettings.ts";
 import {
@@ -45,7 +46,16 @@ async function populateDevices(
   select.value = current && Array.from(select.options).some((o) => o.value === current) ? current : "";
 }
 
+async function showAppVersion(): Promise<void> {
+  try {
+    (document.getElementById("app-version") as HTMLElement).textContent = `v${await getVersion()}`;
+  } catch {
+    // Not running inside Tauri (plain browser): no version to show.
+  }
+}
+
 async function init(): Promise<void> {
+  showAppVersion();
   apiUrlInput.value = appSettings.apiUrl || DEFAULT_API_URL;
   await Promise.all([
     populateDevices(webcamSelect, "videoinput", "Camera", appSettings.webcamDeviceId),

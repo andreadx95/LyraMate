@@ -1,0 +1,88 @@
+# Builds the LyraMate desktop app (Tauri frontend) for Windows.
+# FRONTEND ONLY: the Python backend is not built, packaged or tested here;
+# it is installed and started separately (see README).
+name: Build frontend (Windows)
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-frontend-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Tauri app (frontend only)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri -> target
+
+      # main: clean version X.Y.Z, NSIS + MSI installers.
+      # anything else (dev, PRs, manual runs): X.Y.Z-dev.<run>, NSIS only,
+      # because MSI (WiX) accepts only numeric pre-release suffixes.
+      - name: Set build version
+        id: version
+        shell: pwsh
+        run: |
+          $base = (Get-Content ../VERSION -Raw).Trim()
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}" -eq "main") {
+            $version = $base
+            $bundles = "nsis,msi"
+          } else {
+            $version = "$base-dev.${{ github.run_number }}"
+            $bundles = "nsis"
+          }
+          python ../scripts/bump-version.py $version --app-only
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "bundles=$bundles" >> $env:GITHUB_OUTPUT
+
+      - name: Install dependencies
+        run: npm ci
+
+      # beforeBuildCommand runs `tsc && vite build`, so type errors fail the build.
+      - name: Build app and installer
+        run: npx tauri build --bundles ${{ steps.version.outputs.bundles }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyraMate-${{ steps.version.outputs.version }}-windows-frontend-${{ github.sha }}
+          path: |
+            frontend/src-tauri/target/release/bundle/nsis/*.exe
+            frontend/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          @"
+          ### LyraMate ${{ steps.version.outputs.version }} (Windows, frontend only)
+          Installers: ${{ steps.version.outputs.bundles }}. Download them from the artifacts of this run.
+
+          This build contains only the desktop app. The Python backend is not included:
+          install and start it separately as described in the README.
+          "@ >> $env:GITHUB_STEP_SUMMARY
