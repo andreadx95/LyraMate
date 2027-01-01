@@ -37,6 +37,12 @@ let latestRequestId = 0;
 let activeStreamSession: { cancel: () => void } | null = null;
 let suppressIdleOnAudioEvents = false;
 let activeResponseBubble: HTMLDivElement | null = null;
+let activeResponseTargetText = "";
+let activeResponseRenderedText = "";
+let activeResponseRevealHandle: number | null = null;
+let activeResponseRevealLastTick = 0;
+
+const RESPONSE_REVEAL_CHARS_PER_SECOND = 55;
 
 const avatar = new Avatar("vrm-canvas", VRM_MODEL_PATH, loadingDiv);
 const savedDeviceId = localStorage.getItem("webcam_device_id") || undefined;
@@ -191,6 +197,7 @@ async function sendAudioToBackend(audioBlob) {
     formData.append("text", dataTranscription.transcription);
     try {
       let latestPartialText = "";
+      let spokenBubbleText = "";
       const streamResult = await streamVoiceChat(
         dataTranscription.transcription,
         imageBase64,
@@ -204,15 +211,15 @@ async function sendAudioToBackend(audioBlob) {
             transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
           }
         },
-        () => {
+        (spokenChunkText) => {
           if (requestId !== latestRequestId) {
             return;
           }
+          spokenBubbleText = `${spokenBubbleText} ${spokenChunkText || ""}`.trim();
           if (!activeResponseBubble) {
             activeResponseBubble = createStreamingResponseBubble();
-            activeResponseBubble.textContent = latestPartialText;
-            transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
           }
+          updateStreamingResponseBubbleText(spokenBubbleText || latestPartialText);
         }
       );
       if (requestId !== latestRequestId) {
@@ -280,6 +287,7 @@ function cancelActiveResponse(): void {
     activeStreamSession.cancel();
     activeStreamSession = null;
   }
+  stopStreamingResponseReveal();
   activeResponseBubble = null;
   audioPlayer.pause();
   audioPlayer.removeAttribute("src");
@@ -292,10 +300,16 @@ function createStreamingResponseBubble(): HTMLDivElement {
   entry.className = "transcript-text tilt-in-fwd-tr ai-text";
   transcriptDiv.appendChild(entry);
   transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+  activeResponseTargetText = "";
+  activeResponseRenderedText = "";
+  activeResponseRevealLastTick = 0;
   return entry;
 }
 
 function finalizeStreamingResponseBubble(entry: HTMLDivElement, text: string, code: string | null = null): void {
+  stopStreamingResponseReveal();
+  activeResponseTargetText = text;
+  activeResponseRenderedText = text;
   entry.textContent = text;
   if (code) {
     const showCodeBtn = document.createElement("button");
@@ -315,10 +329,82 @@ function finalizeStreamingResponseBubble(entry: HTMLDivElement, text: string, co
 }
 
 function removeActiveResponseBubble(): void {
+  stopStreamingResponseReveal();
+  activeResponseTargetText = "";
+  activeResponseRenderedText = "";
   if (activeResponseBubble && activeResponseBubble.parentNode) {
     activeResponseBubble.parentNode.removeChild(activeResponseBubble);
   }
   activeResponseBubble = null;
+}
+
+function updateStreamingResponseBubbleText(text: string): void {
+  if (!activeResponseBubble) {
+    return;
+  }
+
+  if (text.length < activeResponseRenderedText.length) {
+    activeResponseRenderedText = text;
+    activeResponseTargetText = text;
+    activeResponseBubble.textContent = text;
+    transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+    return;
+  }
+
+  activeResponseTargetText = text;
+  ensureStreamingResponseReveal();
+}
+
+function ensureStreamingResponseReveal(): void {
+  if (activeResponseRevealHandle !== null || !activeResponseBubble) {
+    return;
+  }
+
+  const tick = (timestamp: number) => {
+    if (!activeResponseBubble) {
+      stopStreamingResponseReveal();
+      return;
+    }
+
+    if (!activeResponseRevealLastTick) {
+      activeResponseRevealLastTick = timestamp;
+    }
+
+    const elapsedMs = timestamp - activeResponseRevealLastTick;
+    activeResponseRevealLastTick = timestamp;
+
+    if (activeResponseRenderedText.length < activeResponseTargetText.length) {
+      const charsToReveal = Math.max(
+        1,
+        Math.floor((elapsedMs / 1000) * RESPONSE_REVEAL_CHARS_PER_SECOND)
+      );
+      const nextLength = Math.min(
+        activeResponseTargetText.length,
+        activeResponseRenderedText.length + charsToReveal
+      );
+      activeResponseRenderedText = activeResponseTargetText.slice(0, nextLength);
+      activeResponseBubble.textContent = activeResponseRenderedText;
+      transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+    }
+
+    if (activeResponseRenderedText.length >= activeResponseTargetText.length) {
+      activeResponseRevealHandle = null;
+      activeResponseRevealLastTick = 0;
+      return;
+    }
+
+    activeResponseRevealHandle = requestAnimationFrame(tick);
+  };
+
+  activeResponseRevealHandle = requestAnimationFrame(tick);
+}
+
+function stopStreamingResponseReveal(): void {
+  if (activeResponseRevealHandle !== null) {
+    cancelAnimationFrame(activeResponseRevealHandle);
+    activeResponseRevealHandle = null;
+  }
+  activeResponseRevealLastTick = 0;
 }
 
 
@@ -385,7 +471,7 @@ async function streamVoiceChat(
   text: string,
   imageBase64: string | null,
   onTextChunk?: (partialText: string) => void,
-  onFirstAudioChunk?: () => void
+  onAudioChunkText?: (chunkText: string) => void
 ): Promise<{ response: string; code: string | null }> {
   const wsUrl = buildWsUrl("/ws/voice-stream");
 
@@ -399,8 +485,6 @@ async function streamVoiceChat(
     let isPlaying = false;
     let settled = false;
     let canceled = false;
-    let firstAudioChunkNotified = false;
-
     const session = {
       cancel: () => {
         canceled = true;
@@ -497,10 +581,7 @@ async function streamVoiceChat(
       }
 
       if (msg.type === "audio_chunk" && msg.audio_b64) {
-        if (!firstAudioChunkNotified) {
-          firstAudioChunkNotified = true;
-          onFirstAudioChunk?.();
-        }
+        onAudioChunkText?.(msg.text || "");
         const blob = base64ToWavBlob(msg.audio_b64);
         const objectUrl = URL.createObjectURL(blob);
         createdUrls.push(objectUrl);
